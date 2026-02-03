@@ -7,39 +7,38 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_squared_error, r2_score
 from datetime import datetime
-import io, base64
+import io, base64, os
 
 app = Flask(__name__)
-app.secret_key = "secret123"
+app.secret_key = os.environ.get("SECRET_KEY", "secret123")  # safer for deployment
 
 # --------------------------
 # User credentials
 # --------------------------
-USERS = {"admin": "1234"}  # username: password
+USERS = {"admin": "1234"}
 
 # --------------------------
 # Predefined stock list (10 stocks)
 # --------------------------
 STOCKS = {
-    "AAPL": {"name": "Apple", "logo": "https://upload.wikimedia.org/wikipedia/commons/f/fa/Apple_logo_black.svg"},
-    "GOOG": {"name": "Google", "logo": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Google_2015_logo.svg"},
-    "MSFT": {"name": "Microsoft", "logo": "https://upload.wikimedia.org/wikipedia/commons/4/44/Microsoft_logo.svg"},
-    "AMZN": {"name": "Amazon", "logo": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Amazon_logo.svg"},
-    "TSLA": {"name": "Tesla", "logo": "https://upload.wikimedia.org/wikipedia/commons/b/bb/Tesla_T_symbol.svg"},
-    "META": {"name": "Meta (Facebook)", "logo": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Meta-Logo.png"},
-    "NFLX": {"name": "Netflix", "logo": "https://upload.wikimedia.org/wikipedia/commons/0/08/Netflix_2015_logo.svg"},
-    "NVDA": {"name": "NVIDIA", "logo": "https://upload.wikimedia.org/wikipedia/commons/2/21/Nvidia_logo.svg"},
-   "RELIANCE.NS": {"name": "Reliance India", "logo": "https://commons.wikimedia.org/wiki/Special:FilePath/Reliance_logo.png"},
-    "TCS.NS": {"name": "TCS", "logo": "https://commons.wikimedia.org/wiki/Special:FilePath/TATA_Consultancy_Services_Logo.svg"},
+    "AAPL": {"name": "Apple", "logo": "static/images/Apple.jpg"},
+    "GOOG": {"name": "Google", "logo": "static/images/google.jpg"},
+    "MSFT": {"name": "Microsoft", "logo": "static/images/Microsoft_logo.png"},
+    "AMZN": {"name": "Amazon", "logo": "static/images/Am.jpg"},
+    "TSLA": {"name": "Tesla", "logo": "static/images/tesla.jpg"},
+    "META": {"name": "Meta (Facebook)", "logo": "static/images/Meta-Logo.png"},
+    "NFLX": {"name": "Netflix", "logo": "static/images/netflix-logo-on-transparent-background-free-vector.jpg"},
+    "NVDA": {"name": "NVIDIA", "logo": "static/images/Nvidia.jpg"},
+    "RELIANCE.NS": {"name": "Reliance India", "logo": "static/images/reliance.jpg"},
+    "TCS.NS": {"name": "TCS", "logo": "static/images/OIP.jpg"},
 }
-
 
 # --------------------------
 # Convert matplotlib fig → base64 img
 # --------------------------
 def plot_to_img(fig):
     buf = io.BytesIO()
-    fig.savefig(buf, format="png")
+    fig.savefig(buf, format="png", bbox_inches="tight")
     buf.seek(0)
     img = base64.b64encode(buf.read()).decode("utf-8")
     buf.close()
@@ -79,17 +78,14 @@ def stock(ticker):
     if "user" not in session:
         return redirect(url_for("login"))
 
-    # Download stock data (1 year, disable progress bar)
     df = yf.download(ticker, period="1y", progress=False)
     if df.empty:
         return render_template("stock.html", ticker=ticker, error="⚠ No data found.")
 
-    # Current price
-    current_price = df["Close"].tail(1)
-
+    current_price = df["Close"].iloc[-1]
     chart_img, prediction_img, future_price, accuracy = None, None, None, None
 
-    # Plot actual last 1-year prices
+    # Plot 1-year stock price
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.plot(df.index, df["Close"], label="Actual Price")
     ax.set_title(f"{ticker} Stock Price (1 Year)")
@@ -97,48 +93,40 @@ def stock(ticker):
     chart_img = plot_to_img(fig)
     plt.close(fig)
 
-    # If user enters prediction date
     if request.method == "POST":
         future_date = request.form["future_date"]
-
         df["Days"] = np.arange(len(df))
         X, y = df[["Days"]], df["Close"]
 
         split = int(len(df) * 0.8)
         X_train, X_test, y_train, y_test = X[:split], X[split:], y[:split], y[split:]
 
-        # ---------------- Random Forest ----------------
         rf_model = RandomForestRegressor(n_estimators=100, random_state=42)
         rf_model.fit(X_train, y_train)
         y_pred_rf = rf_model.predict(X_test)
         rmse_rf = float(np.sqrt(mean_squared_error(y_test, y_pred_rf)))
         r2_rf = float(r2_score(y_test, y_pred_rf))
 
-        # ---------------- Linear Regression ----------------
         lr_model = LinearRegression()
         lr_model.fit(X_train, y_train)
         y_pred_lr = lr_model.predict(X_test)
         rmse_lr = float(np.sqrt(mean_squared_error(y_test, y_pred_lr)))
         r2_lr = float(r2_score(y_test, y_pred_lr))
 
-        # Accuracy text
         accuracy = (
-            f"RandomForest → RMSE: {rmse_rf:.2f}, R²: {r2_rf:.2f} | \n"
+            f"RandomForest → RMSE: {rmse_rf:.2f}, R²: {r2_rf:.2f} | "
             f"LinearRegression → RMSE: {rmse_lr:.2f}, R²: {r2_lr:.2f}"
         )
 
-        # Future prediction (from both models)
         days_ahead = (datetime.strptime(future_date, "%Y-%m-%d") - df.index[-1]).days
         if days_ahead > 0:
             future_price_rf = float(rf_model.predict([[len(df) + days_ahead]])[0])
             future_price_lr = float(lr_model.predict([[len(df) + days_ahead]])[0])
             future_price = f"RF: {future_price_rf:.2f} | LR: {future_price_lr:.2f}"
 
-        # Moving averages
         df["MA20"] = df["Close"].rolling(20).mean()
         df["MA50"] = df["Close"].rolling(50).mean()
 
-        # Plot with predictions
         fig, ax = plt.subplots(figsize=(8, 4))
         ax.plot(df.index, df["Close"], label="Actual Price")
         ax.plot(df.index, df["MA20"], "--", label="20-Day MA")
@@ -169,5 +157,9 @@ def logout():
     session.pop("user", None)
     return redirect(url_for("login"))
 
+# --------------------------
+# Run the app
+# --------------------------
 if __name__ == "__main__":
-    app.run(debug=True)
+    port = int(os.environ.get("PORT", 5000))  # use environment PORT for deployment
+    app.run(host="0.0.0.0", port=port, debug=True)
